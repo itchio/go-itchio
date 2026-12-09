@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/getlantern/idletiming v0.0.0-20231030193830-6767b09f86db
-	github.com/itchio/httpkit v0.0.0-20261014001543-804157f68bf3
+	github.com/itchio/httpkit v0.0.0-20261209005224-740cf4079914
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/pkg/errors v0.9.1
 	github.com/stretchr/testify v1.8.4
@@ -14,7 +14,6 @@ require (
 require (
 	github.com/certifi/gocertifi v0.0.0-20200211180108-c7c1fbc02894 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
-	github.com/efarrer/iothrottler v0.0.1 // indirect
 	github.com/getlantern/context v0.0.0-20190109183933-c447772a6520 // indirect
 	github.com/getlantern/errors v1.0.1 // indirect
 	github.com/getlantern/golog v0.0.0-20230503153817-8e72de7e0a65 // indirect
