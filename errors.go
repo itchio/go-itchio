@@ -3,6 +3,7 @@ package itchio
 import (
 	stderrors "errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -44,6 +45,11 @@ type HTTPError struct {
 	StatusCode int
 	Status     string
 	Path       string
+
+	// Header and Body (its first KiB) are set by the Resolve*Download
+	// methods, for callers that log unexpected responses.
+	Header http.Header
+	Body   []byte
 }
 
 var _ error = (*HTTPError)(nil)

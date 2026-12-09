@@ -2,11 +2,13 @@ package itchio
 
 import (
 	"context"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"os"
 	"testing"
 
+	"github.com/itchio/httpkit/eos"
+	"github.com/itchio/httpkit/htfs"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -108,29 +110,33 @@ func Test_Integration(t *testing.T) {
 
 	b := lb.Builds[0]
 	t.Logf("Downloading build %d", b.ID)
-	bURL := c.MakeBuildDownloadURL(MakeBuildDownloadURLParams{
-		BuildID: b.ID,
-		Type:    BuildFileTypeArchive,
-		SubType: BuildFileSubTypeDefault,
-	})
-
-	download := func(url string) []byte {
-		req, err := http.NewRequest("GET", bURL, nil)
+	readAll := func(f eos.File, err error) []byte {
+		if !assert.NoError(t, err) {
+			return nil
+		}
+		defer f.Close()
+		data, err := io.ReadAll(f)
 		assert.NoError(t, err)
-
-		res, err := c.HTTPClient.Do(req)
-		assert.NoError(t, err)
-		assert.EqualValues(t, 200, res.StatusCode)
-		defer res.Body.Close()
-
-		data, err := ioutil.ReadAll(res.Body)
-		assert.NoError(t, err)
-
 		return data
 	}
 
-	buildBytes := download(bURL)
+	buildParams := BuildDownloadParams{
+		BuildID: b.ID,
+		Type:    BuildFileTypeArchive,
+		SubType: BuildFileSubTypeDefault,
+	}
+	buildBytes := readAll(c.OpenBuildDownload(ctx, buildParams))
 	assert.EqualValues(t, up.Size, len(buildBytes))
+
+	t.Logf("Downloading upload %d", up.ID)
+	uploadBytes := readAll(c.OpenUploadDownload(ctx, UploadDownloadParams{UploadID: up.ID}))
+	assert.EqualValues(t, buildBytes, uploadBytes)
+
+	t.Logf("Resolving build %d download", b.ID)
+	storageURL, err := c.ResolveBuildDownload(ctx, buildParams)
+	assert.NoError(t, err)
+	assert.Regexp(t, "^https://", storageURL)
+	assert.NotContains(t, storageURL, apiKey)
 
 	t.Logf("Listing build files for build %d", b.ID)
 	bf, err := c.ListBuildFiles(ctx, b.ID)
@@ -147,14 +153,23 @@ func Test_Integration(t *testing.T) {
 	assert.NotNil(t, af)
 
 	t.Logf("Downloading archive-default build file for build %d", b.ID)
-	bfURL := c.MakeBuildFileDownloadURL(MakeBuildFileDownloadURLParams{
+	buildFileBytes := readAll(c.OpenBuildFileDownload(ctx, BuildFileDownloadParams{
 		BuildID: b.ID,
 		FileID:  af.ID,
-	})
-	buildFileBytes := download(bfURL)
+	}))
 
 	assert.EqualValues(t, af.Size, len(buildFileBytes))
 	assert.EqualValues(t, buildBytes, buildFileBytes)
+
+	t.Logf("Opening a download with a bad key")
+	{
+		bad := ClientWithKey("<nope>")
+		_, err := bad.OpenBuildDownload(ctx, buildParams)
+		var se *htfs.ServerError
+		if assert.ErrorAs(t, err, &se) {
+			assert.EqualValues(t, http.StatusForbidden, se.StatusCode)
+		}
+	}
 
 	t.Logf("Looking for upgrade paths")
 	var oldBuild int64 = 64011

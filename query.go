@@ -127,11 +127,6 @@ func (q *Query) AddInt64IfNonZero(key string, value int64) {
 	}
 }
 
-// AddAPICredentials adds the api_key= parameter from the client's key
-func (q *Query) AddAPICredentials() {
-	q.Values.Add("api_key", q.Client.Key)
-}
-
 // AddGameCredentials adds the download_key_id, password, and secret
 // parameters if they're non-empty in the passed GameCredentials.
 func (q *Query) AddGameCredentials(gc GameCredentials) {

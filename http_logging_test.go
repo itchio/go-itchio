@@ -191,6 +191,7 @@ func TestSlogHTTP_URLRedaction(t *testing.T) {
 	defer server.Close()
 
 	client := ClientWithKey("APIKEY")
+	client.SetServer(server.URL)
 	client.HTTPClient = server.Client()
 	client.RetryPatterns = nil
 	client.Limiter = rate.NewLimiter(rate.Inf, 1)

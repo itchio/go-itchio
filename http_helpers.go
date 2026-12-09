@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/getlantern/idletiming"
+	"github.com/itchio/httpkit/redirect"
 	"github.com/mitchellh/mapstructure"
 	pkgerrors "github.com/pkg/errors"
 )
@@ -165,8 +166,11 @@ func (c *Client) PostFormResponse(ctx context.Context, url string, data url.Valu
 	return nil
 }
 
-// Do performs a request (any method). It takes care of JWT or API key
-// authentication, sets the proper user agent, has built-in retry,
+// Do performs a request (any method) to the API server. It takes care of
+// JWT or API key authentication, sets the proper user agent, and has
+// built-in retry. It refuses, with an error, a request for any scheme or
+// host other than BaseURL's, and never forwards credentials or Referer on a
+// redirect. Use a plain http.Client for anything that isn't the API.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return c.doWithRetry(req, true)
 }
@@ -184,20 +188,8 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 	// Skip OAuth machinery for token refresh requests (prevents deadlock)
 	skipOAuth := shouldSkipOAuthRefresh(ctx)
 
-	// Proactive token refresh for OAuth clients (unless we're doing the refresh itself)
-	if c.isOAuthClient() && !skipOAuth {
-		if err := c.refreshTokenIfNeeded(ctx); err != nil {
-			return nil, pkgerrors.Wrap(err, "failed to refresh token")
-		}
-	}
-
-	// Use appropriate auth header:
-	// - For refresh requests: use API key (or empty) since refresh token is in body
-	// - For normal OAuth requests: use Bearer token
-	if skipOAuth {
-		req.Header.Set("Authorization", c.Key)
-	} else {
-		req.Header.Set("Authorization", c.getAuthHeader())
+	if err := c.authorizeRequest(req); err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
 	req.Header.Set("Accept-Language", c.AcceptedLanguage)
@@ -218,6 +210,9 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 		}
 	}
 
+	// redirects never carry credentials or Referer, see package redirect
+	httpClient := redirect.Client(c.HTTPClient)
+
 	retryPatterns := append(c.RetryPatterns, time.Millisecond)
 	attempt := attemptOffset
 
@@ -237,17 +232,12 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 		}
 
 		attemptStart := time.Now()
-		res, err = c.HTTPClient.Do(req)
+		res, err = httpClient.Do(req)
 		attemptDuration := time.Since(attemptStart)
 
 		if err != nil {
-			if isRetriableError(err) {
-				retrying := !lastAttempt
-				retryReason := ""
-				if retrying {
-					retryReason = "transient_error"
-				}
-				c.logHTTPAttempt(ctx, req, nil, err, attemptDuration, attempt, retrying, retryReason)
+			if isRetriableError(err) && !lastAttempt {
+				c.logHTTPAttempt(ctx, req, nil, err, attemptDuration, attempt, true, "transient_error")
 				time.Sleep(sleepTime + time.Duration(rand.Int()%1000)*time.Millisecond)
 				continue
 			}
@@ -257,12 +247,16 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 		}
 
 		if res.StatusCode == 503 {
-			retrying := !lastAttempt
-			retryReason := ""
-			if retrying {
-				retryReason = "rate_limited_503"
+			if lastAttempt {
+				// out of retries: hand the response back, body intact,
+				// without sleeping first
+				c.logHTTPAttempt(ctx, req, res, nil, attemptDuration, attempt, false, "")
+				if c.onRateLimited != nil {
+					c.onRateLimited(req, res)
+				}
+				return res, nil
 			}
-			c.logHTTPAttempt(ctx, req, res, nil, attemptDuration, attempt, retrying, retryReason)
+			c.logHTTPAttempt(ctx, req, res, nil, attemptDuration, attempt, true, "rate_limited_503")
 			res.Body.Close()
 
 			// Rate limited, try again according to patterns.
@@ -278,8 +272,11 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 			continue
 		}
 
-		// Handle 401 for OAuth clients - attempt one token refresh and retry
-		if res.StatusCode == 401 && c.isOAuthClient() && allow401Retry && !skipOAuth {
+		// Handle 401 for OAuth clients - attempt one token refresh and retry.
+		// Only a 401 from the API server itself counts: after a redirect,
+		// res comes from wherever the redirect pointed.
+		fromAPI := res.Request != nil && c.checkAPIRequest(res.Request) == nil
+		if res.StatusCode == 401 && fromAPI && c.isOAuthClient() && allow401Retry && !skipOAuth {
 			c.logHTTPAttempt(ctx, req, res, nil, attemptDuration, attempt, true, "oauth_401_refresh")
 			res.Body.Close()
 
@@ -305,10 +302,8 @@ func (c *Client) doWithRetryWithAttempt(req *http.Request, allow401Retry bool, a
 			// ContentLength == 0 or -1 with no GetBody means no body or unknown,
 			// which is fine for GET/DELETE requests
 
-			// Update auth header with new token
-			req.Header.Set("Authorization", c.getAuthHeader())
-
-			// Retry once with new token (don't allow another 401 retry)
+			// Retry once with new token (don't allow another 401 retry);
+			// the retry sets the new Authorization header
 			return c.doWithRetryWithAttempt(req, false, attempt)
 		}
 
